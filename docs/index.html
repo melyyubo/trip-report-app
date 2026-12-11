@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1F3A34">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="紀錄小幫手">
+  <title>非傳統路線紀錄小幫手</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>非傳統路線紀錄小幫手</h1>
+    <span id="net" class="net"></span>
+  </header>
+  <div id="notice" class="notice" hidden></div>
+
+  <main>
+    <!-- 🔎 搜尋 -->
+    <section id="tab-search" class="tab">
+      <form id="search-form" class="row">
+        <input id="search-name" type="search" placeholder="山名，例如：郡大、清水金子" autocomplete="off">
+        <button class="primary">搜尋</button>
+      </form>
+      <p class="hint">會到 PTT、清大山社找紀錄（約 10～20 秒）。日期、關鍵字先看，再決定要不要整理。</p>
+      <div id="search-links" class="links" hidden></div>
+      <div id="search-list"></div>
+    </section>
+
+    <!-- 📝 整理 -->
+    <section id="tab-read" class="tab" hidden>
+      <div id="read-result"></div>
+      <div id="read-input">
+        <h2 class="sub">整理別篇</h2>
+        <label>紀錄網址（PTT、健行筆記、清大山社）</label>
+        <input id="read-url" type="url" placeholder="https://www.ptt.cc/bbs/…">
+        <label>或貼上紀錄文字（臉書、Line 記事本、Word）</label>
+        <textarea id="read-text" rows="5" placeholder="全選複製後貼在這裡"></textarea>
+        <button id="read-go" class="primary wide">整理</button>
+      </div>
+    </section>
+
+    <!-- ⏱️ 估時 -->
+    <section id="tab-est" class="tab" hidden>
+      <label>① 地標（一行一個，照走的順序）</label>
+      <textarea id="est-marks" rows="6" placeholder="東埔登山口&#10;愛玉亭&#10;紅檜平台&#10;第一獵寮"></textarea>
+      <label>② 要比較的紀錄（在搜尋結果按「＋估時」加進來）</label>
+      <div id="est-picked" class="picked"></div>
+      <label>③ 或貼紀錄網址（一行一個）</label>
+      <textarea id="est-urls" rows="2" placeholder="https://…"></textarea>
+      <button id="est-go" class="primary wide">做估時表</button>
+      <div id="est-result"></div>
+    </section>
+
+    <!-- 💾 已存 -->
+    <section id="tab-saved" class="tab" hidden>
+      <p class="hint">存在這支手機裡，山上沒網路也能看。</p>
+      <div id="saved-list"></div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="search" class="on">🔎<span>搜尋</span></button>
+    <button data-tab="read">📝<span>整理</span></button>
+    <button data-tab="est">⏱️<span>估時</span></button>
+    <button data-tab="saved">💾<span>已存</span></button>
+  </nav>
+
+  <script src="app.js"></script>
+</body>
+</html>
