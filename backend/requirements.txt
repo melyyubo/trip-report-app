@@ -1,0 +1,6 @@
+fastapi
+uvicorn
+jieba
+gpxpy
+rapidfuzz
+certifi
