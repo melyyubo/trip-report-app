@@ -1,7 +1,8 @@
 # Render 的設定：告訴 Render 怎麼把後端跑起來（免費方案）
 services:
   - type: web
-    name: trip-report-api
+    name: trip-report-api-sg
+    region: singapore          # 新加坡機房：離台灣近，PTT 比較可能讓它連
     runtime: python
     plan: free
     rootDir: backend
