@@ -228,7 +228,8 @@ function drawMap(box, points, lines = [], link = true) {
     points.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', weight: 2, fillColor: KIND_COLOR[p.kind], fillOpacity: 1 })
       .bindPopup(`${p.kind} ${p.day || ''} ${p.label}${p.ele ? `（${p.ele}m）` : ''}`.replace(/[<>&]/g, '')).addTo(map));
     all.push(...dots);
-    map.fitBounds(all, { padding: [24, 24], maxZoom: 15 });
+    const fit = () => { map.invalidateSize(); map.fitBounds(all, { padding: [24, 24], maxZoom: 15 }); };
+    fit(); setTimeout(fit, 400);                              // 畫面排好後再對準一次
   }).catch(() => show(mapBox, h('p', { class: 'hint' }, '地圖載不了，看下面的清單。')));
 }
 
