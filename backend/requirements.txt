@@ -4,3 +4,4 @@ jieba
 gpxpy
 rapidfuzz
 certifi
+truststore

@@ -4,8 +4,11 @@
 #  讓網頁（網站.py）可以直接拿來用。
 # ============================================================
 
+from concurrent.futures import ThreadPoolExecutor
+
 import functools                   # lru_cache：抓過的清單記起來
 import html
+import math
 import re
 import ssl
 
@@ -17,6 +20,7 @@ import jieba.analyse               # 中文斷詞、挑關鍵詞（GitHub：fxsj
 from rapidfuzz import fuzz         # 比對兩段字有多像（GitHub：rapidfuzz/RapidFuzz）
 import urllib.parse
 import urllib.request
+import truststore
 from pathlib import Path
 
 # 五個收納袋：看到這些字，就放進這個袋子
@@ -52,8 +56,7 @@ BACKUP = Path(__file__).resolve().parent / 'data' / '紀錄_大觀王武林田�
 
 def get_ptt_text(url):
     """上網抓一篇 PTT 文章的內文；抓不到就讓它出錯（raise）"""
-    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    page = urllib.request.urlopen(req, timeout=10).read().decode('utf-8')
+    page = open_page(url)
     start = page.find('id="main-content"')
     end = page.find('※ 發信站')
     if start == -1 or end == -1:
@@ -66,8 +69,7 @@ def get_ptt_text(url):
 
 def get_biji_text(url):
     """抓「健行筆記」的一篇紀錄（使用者貼的那一篇，不用程式去搜尋）"""
-    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    page = urllib.request.urlopen(req, timeout=10).read().decode('utf-8')
+    page = open_page(url)
     start = page.find('biji-news-format')        # 內文從這裡開始
     end = page.find('留言', start)                 # 到留言區之前
     if start == -1:
@@ -82,12 +84,20 @@ def get_biji_text(url):
 # 用 certifi 的「可信任憑證清單」檢查網站的安全連線（https）；
 # 有些電腦的 Python 沒有內建這份清單，連中央山社的網站會失敗
 SSL_OK = ssl.create_default_context(cafile=certifi.where())
+SYSTEM_SSL = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 
 
 def open_page(url):
     """打開一個網頁，回傳網頁原始碼（文字）"""
     req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-    return urllib.request.urlopen(req, timeout=10, context=SSL_OK).read().decode('utf-8')
+    try:
+        response = urllib.request.urlopen(req, timeout=10, context=SSL_OK)
+    except urllib.error.URLError as error:
+        if not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+        response = urllib.request.urlopen(req, timeout=10, context=SYSTEM_SSL)
+    with response:
+        return response.read().decode('utf-8')
 
 
 def html_to_text(part):
@@ -118,8 +128,64 @@ def get_ncu_text(url):
     return html_to_text(page[start:end]).split('>', 1)[-1]
 
 
+# ---------- 登山補給站（keepon.com.tw）----------
+# 網站第一次會用「轉址＋cookie」確認瀏覽器，所以要用會記 cookie 的開法
+# robots.txt 沒有禁止程式讀取
+KEEPON = 'https://www.keepon.com.tw'
+KEEPON_BOARDS = {'1': '行程紀錄', '2': '路況回報'}             # 只搜這兩區（不要二手拍賣、新聞轉貼）
+KEEPON_SKIP = ['新聞', '墜谷', '失聯', '搜救', '事故']        # 這些多半是新聞轉貼，不是紀錄
+
+
+def keepon_opener():
+    """登山補給站第一次會先轉址、發 cookie 確認是瀏覽器。
+    所以先開一次首頁拿到 cookie，之後用同一個「開網頁的人」(opener) 就會帶著 cookie"""
+    import http.cookiejar
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+        urllib.request.HTTPSHandler(context=SSL_OK))
+    opener.addheaders = [('User-Agent', 'Mozilla/5.0')]
+    opener.open(KEEPON + '/', timeout=15).read()
+    return opener
+
+
+def keepon_open(url, form=None, opener=None):
+    """打開登山補給站的網頁；form 有給就用「送出表單」的方式（搜尋要用）"""
+    opener = opener or keepon_opener()
+    data = urllib.parse.urlencode(form).encode() if form else None
+    with opener.open(url, data=data, timeout=15) as response:
+        return response.read().decode('utf-8', errors='ignore')
+
+
+def get_keepon_text(url):
+    """抓「登山補給站」的一篇文章"""
+    page = keepon_open(url)
+    start = page.find('class="thread-content"')          # 內文從這裡開始
+    if start == -1:
+        raise ValueError('找不到文章內容')
+    end = page.find('<hr', start)                         # 內文後面接一條分隔線
+    posted = re.search(r'fa-clock-o"[^>]*title="(\d{4}/\d{1,2}/\d{1,2})', page)   # 發文日期
+    text = html_to_text(page[start:end]).split('>', 1)[-1]
+    return text + (f'\n（發文 {posted.group(1)}）' if posted else '')
+
+
+def search_keepon(word):
+    """用登山補給站的搜尋（搜標題），只看行程紀錄、路況回報兩區，回傳 [(標題, 網址), ...]"""
+    found = []
+    opener = keepon_opener()
+    for board in KEEPON_BOARDS:
+        page = keepon_open(KEEPON + '/Search.html', {'title': word, 'scid': board}, opener)
+        part = page[page.find('id="scid"'):]                  # 跳過上面的選單，只看搜尋結果
+        for link, title in re.findall(r'<a[^>]+href="(/thread-[0-9a-f-]+\.html)"[^>]*>(.*?)</a>', part, re.S):
+            title = html.unescape(re.sub(r'<[^>]+>|\s+', ' ', title)).strip()
+            if title and not any(bad in title for bad in KEEPON_SKIP):
+                found.append((title, KEEPON + link))
+    return found
+
+
 def get_text(url):
     """看網址是哪個網站，用對應的方法抓"""
+    if 'keepon.com.tw' in url:
+        return get_keepon_text(url)
     if 'hiking.biji.co' in url:
         return get_biji_text(url)
     if 'nthumountain.com' in url:
@@ -397,7 +463,12 @@ def gpx_summary(file, name='軌跡'):
     """讀 GPX 軌跡檔，算出總距離、總爬升、最高點，和畫地圖用的點"""
     gpx = gpxpy.parse(file)
     up, down = gpx.get_uphill_downhill()
-    points = [p for track in gpx.tracks for seg in track.segments for p in seg.points]
+    segments = [seg.points for track in gpx.tracks for seg in track.segments if seg.points]
+    points = [p for segment in segments for p in segment]
+    if not points:
+        raise ValueError('檔案裡沒有軌跡點')
+    if any(not (-90 <= p.latitude <= 90 and -180 <= p.longitude <= 180) for p in points):
+        raise ValueError('檔案包含無效的經緯度')
     heights = [p.elevation for p in points if p.elevation is not None]
     return {
         'name': name,
@@ -405,28 +476,58 @@ def gpx_summary(file, name='軌跡'):
         'up': round(up),
         'down': round(down),
         'top': round(max(heights)) if heights else None,
-        'points': [{'lat': p.latitude, 'lon': p.longitude} for p in points],
+        'segments': [[{'lat': p.latitude, 'lon': p.longitude} for p in segment]
+                     for segment in segments],
     }
 
 
-def thin(points, most=400):
-    """點太多會算很久：平均挑出最多 most 個點（每隔幾個點拿一個）"""
-    step = max(1, len(points) // most)
-    return points[::step]
+def track_samples(segments):
+    """每段獨立取樣。每個取樣點代表一小段距離，避免記錄密度影響重疊比例。"""
+    for segment in segments:
+        for start, end in zip(segment, segment[1:]):
+            length = haversine_distance(start['lat'], start['lon'], end['lat'], end['lon'])
+            if not length:
+                continue
+            steps = math.ceil(length / 20)
+            longitude_change = (end['lon'] - start['lon'] + 180) % 360 - 180
+            for step in range(steps):
+                fraction = (step + 0.5) / steps
+                yield {
+                    'lat': start['lat'] + (end['lat'] - start['lat']) * fraction,
+                    'lon': (start['lon'] + longitude_change * fraction + 180) % 360 - 180,
+                }, length / steps
 
 
 def overlap(a, b, meters=100):
-    """用經緯度比對兩條軌跡：A 的每個點，去找 B 上最近的點，
-    距離在 meters 公尺以內就算「走在同一條路上」。
-    回傳 (A 有百分之幾走在 B 上, A 上重疊的那些點)"""
-    a, b = thin(a), thin(b)
+    """估算 A 有多少路程靠近 B，並回傳 A 上符合的取樣點。"""
+    def position(point):
+        lat, lon = map(math.radians, (point['lat'], point['lon']))
+        return (6371000 * math.cos(lat) * math.cos(lon),
+                6371000 * math.cos(lat) * math.sin(lon), 6371000 * math.sin(lat))
+
+    def cell(position):
+        return tuple(math.floor(axis / meters) for axis in position)
+
+    grid = {}
+    for point, _ in b:
+        xyz = position(point)
+        grid.setdefault(cell(xyz), []).append(xyz)
+
     same = []
-    for p in a:
-        nearest = min(haversine_distance(p['lat'], p['lon'], q['lat'], q['lon']) for q in b)
-        if nearest <= meters:
-            same.append(p)
-    percent = round(len(same) / len(a) * 100) if a else 0
-    return percent, same
+    total = matched = 0
+    for point, length in a:
+        total += length
+        xyz = position(point)
+        x, y, z = cell(xyz)
+        neighbors = (candidate
+                     for i in range(x - 1, x + 2)
+                     for j in range(y - 1, y + 2)
+                     for k in range(z - 1, z + 2)
+                     for candidate in grid.get((i, j, k), ()))
+        if any(math.dist(xyz, candidate) <= meters for candidate in neighbors):
+            same.append(point)
+            matched += length
+    return (round(100 * matched / total) if total else None), same
 
 
 # ---------- 輸入山名，自動搜尋 PTT ----------
@@ -443,22 +544,52 @@ SEARCH_URL = 'https://www.ptt.cc/bbs/sttmountain/search?q='
 NOT_REPORT = ['[出隊]', '[社務]', '[問題]', '[轉載]', 'Re:', '[公告]']   # 不是紀錄的文章
 
 
-def search_titles(word, pages=4):
-    """用 PTT 登山板的搜尋（只搜標題），回傳 [(標題, 網址), ...]
-    一頁只有 20 篇，所以往後多翻幾頁（最多 pages 頁），翻到沒有文章就停"""
-    found_all = []
-    for page in range(1, pages + 1):
-        url = SEARCH_URL + urllib.parse.quote(word) + f'&page={page}'
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        try:
-            page_html = urllib.request.urlopen(req, timeout=10).read().decode('utf-8')
-        except Exception:
-            break                            # 翻過頭（沒有這一頁）就停
-        found = re.findall(r'<a href="(/bbs/sttmountain/M\.[^"]+)">([^<]+)</a>', page_html)
-        if not found:
+def search_titles(word, pages=4, popularity=None):
+    """沿著 PTT 搜尋頁的「上頁」找較舊的文章，依頁數上限讀取，並略過重複文章。"""
+    url = SEARCH_URL + urllib.parse.quote(word)
+    seen_pages = set()
+    articles = {}
+    batches = []
+    for _ in range(pages):
+        if url in seen_pages:
             break
-        found_all += [(html.unescape(title), 'https://www.ptt.cc' + link) for link, title in found]
-    return found_all
+        seen_pages.add(url)
+        try:
+            page_html = open_page(url)
+        except (OSError, UnicodeError):
+            break
+        batch = []
+        for entry in re.split(r'<div class="r-ent">', page_html):
+            article = re.search(r'<a href="(/bbs/sttmountain/M\.[^"]+)">([^<]+)</a>', entry)
+            if not article:
+                continue
+            link, title = article.groups()
+            article_url = 'https://www.ptt.cc' + link
+            if article_url not in articles:
+                articles[article_url] = html.unescape(title)
+                batch.append(article_url)
+                if popularity is not None:
+                    badge = re.search(r'<div class="nrec">(.*?)</div>', entry, re.S)
+                    if badge:
+                        label = re.sub(r'<[^>]*>', '', badge[1]).strip()
+                        if label == '爆':
+                            popularity[article_url] = 100
+                        elif label.startswith('X'):
+                            popularity[article_url] = -10 * int(label[1:] or '1') if label[1:].isdigit() else -1
+                        else:
+                            popularity[article_url] = int(label) if label.lstrip('-').isdigit() else 0
+        batches.append(batch)
+        next_page = re.search(r'<a\b[^>]*href="([^"]+)"[^>]*>\s*(?:&lsaquo;\s*)?上頁\s*</a>', page_html)
+        if not next_page:
+            break
+        url = urllib.parse.urljoin(url, html.unescape(next_page[1]))
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme, parsed.netloc, parsed.path) != ('https', 'www.ptt.cc', '/bbs/sttmountain/search'):
+            break
+    # 同等標題相關度時輪流取各頁，避免較舊的頁面全被候選上限擋掉。
+    return [(articles[batch[i]], batch[i])
+            for i in range(max(map(len, batches), default=0))
+            for batch in batches if i < len(batch)]
 
 
 # ---------- 其他大學山社的網站 ----------
@@ -477,13 +608,23 @@ def search_nthu(word):
             for link, t in found if not any(bad in t for bad in NTHU_SKIP)]
 
 
-@functools.lru_cache(maxsize=1)                # 第一次抓完就記起來，不用每次都重抓
+class PartialRecords(Exception):
+    def __init__(self, records):
+        self.records = records
+
+
+@functools.lru_cache(maxsize=1)
 def ncu_records():
     """把中央山社的紀錄清單全部抓下來（一頁 5 篇，翻到沒有新的就停）
     回傳 [(標題, 摘要, 網址), ...]"""
     records, seen = [], set()
     for n in range(1, 21):
-        page = open_page(NCU_LIST + str(n))
+        try:
+            page = open_page(NCU_LIST + str(n))
+        except (OSError, UnicodeError):
+            if records:
+                raise PartialRecords(records)
+            raise
         found = re.findall(r'<h2><a href="(https://ncumt\.student\.ncu\.edu\.tw/record/show/\d+)">([^<]+)</a></h2>'
                            r'(.*?)詳細內容', page, flags=re.S)
         new = [f for f in found if f[0] not in seen]
@@ -497,7 +638,11 @@ def ncu_records():
 
 def search_ncu(words):
     """中央山社沒有搜尋功能，就自己在「標題＋摘要」裡找有沒有這些詞"""
-    return [(title, url) for title, summary, url in ncu_records()
+    try:
+        records = ncu_records()
+    except PartialRecords as partial:
+        records = partial.records
+    return [(title, url) for title, summary, url in records
             if any(w in title + summary for w in words)]
 
 
@@ -536,49 +681,85 @@ def first_mention(text, words, width=60):
     return ''
 
 
-def find_articles(name, most=15):
-    """輸入山名或簡稱：①查別名字典 ②到 PTT、清大、中央山社找候選 ③打開內文數一數、標出地區。
+SEARCH_RESULT_LIMIT = 15
+
+
+def find_articles(name, most=SEARCH_RESULT_LIMIT):
+    """輸入山名或簡稱：①查別名字典 ②到 PTT、清大、中央山社、登山補給站找候選 ③打開內文數一數、標出地區。
     回傳照分數排好的 [{'title', 'url', 'source', 'date', 'score', 'region', 'detail', 'keywords', 'mention'}, ...]"""
     name = name.strip()
+    if not name or most <= 0:
+        return []
     info = ALIAS.get(name, {'找': [name], '地區': []})
     words = info['找']
 
-    candidates = {}                          # {網址: (標題, 來源)}，用字典順便去掉重複
-    for word in words:
-        try:
-            for title, url in search_titles(word):
-                if not any(bad in title for bad in NOT_REPORT):
-                    candidates[url] = (title, 'PTT')
-        except Exception:
-            pass                             # 這個網站搜不到就換下一個
-        try:
-            for title, url in search_nthu(word):
-                candidates[url] = (title, '清大')
-        except Exception:
-            pass
-    try:
-        for title, url in search_ncu(words):
-            candidates[url] = (title, '中央')
-    except Exception:
-        pass
+    candidates = {}
+    popularity = {}
+    pages = 4 if most <= 15 else 12
 
-    # 候選很多時，標題裡提到越多個要找的詞，越先打開來看
+    def ptt():
+        return [(title, url) for word in words
+                for title, url in search_titles(word, pages=pages, popularity=popularity)
+                if not any(bad in title for bad in NOT_REPORT)]
+
+    def keepon():
+        matches = []
+        for word in words:
+            try:
+                matches.extend(search_keepon(word))
+            except (OSError, ValueError):
+                continue
+        return matches
+
+    def nthu():
+        matches = []
+        for word in words:
+            try:
+                matches.extend(search_nthu(word))
+            except (OSError, ValueError):
+                continue
+        return matches
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [(label, pool.submit(search)) for label, search in
+                [('PTT', ptt), ('清大', nthu), ('補給站', keepon), ('中央', lambda: search_ncu(words))]]
+        for label, job in jobs:
+            try:
+                for title, url in job.result():
+                    candidates[url] = (title, label)
+            except (OSError, ValueError):
+                continue
+
     ranked = sorted(candidates.items(), key=lambda kv: sum(w in kv[1][0] for w in words), reverse=True)
+    ranked = ranked[:most + min(most, 30)]
     results = []
-    for url, (title, source) in ranked[:most]:
+
+    def read(item):
+        url, (title, source) = item
         try:
-            text = get_text(url)             # 打開內文（會自己看是哪個網站）
-        except Exception:
-            continue
-        score = sum(count_word(text, w) for w in words + info['地區'])
-        if score == 0 and not any(w in title for w in words):
-            continue                         # 網站搜尋太寬鬆（例如「右岸山」找到「右岸山坡」），內文根本沒提到就不要
-        region = [r for r in REGIONS if r in text][:3]
-        timed = len([1 for line in text.splitlines() if TIME_LINE.match(line)])   # 有幾行「0830 …」
-        results.append({'title': title, 'url': url, 'source': source, 'date': find_date(text),
-                        'score': score, 'region': region,
-                        'keywords': day_keywords(text.splitlines(), 6), 'mention': first_mention(text, words),
-                        'detail': timed >= 5})       # 有 5 行以上的時間，才算詳細紀錄
+            return url, title, source, get_text(url)
+        except (OSError, ValueError):
+            return url, title, source, ''
+
+    # 每批最多四篇，等這批結束再發下一批。來源清單的排序不受連線先後影響。
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for offset in range(0, len(ranked), 4):
+            for url, title, source, text in pool.map(read, ranked[offset:offset + 4]):
+                if not text:
+                    continue
+                score = sum(count_word(text, w) for w in words + info['地區'])
+                if score == 0 and not any(w in title for w in words):
+                    continue
+                lines = text.splitlines()
+                regions = [r for r in REGIONS if r in text][:3]
+                results.append({'title': title, 'url': url, 'source': source, 'date': find_date(text),
+                                'popularity': popularity.get(url), 'score': score, 'region': regions,
+                                'keywords': day_keywords(lines, 6), 'mention': first_mention(text, words),
+                                'detail': sum(bool(TIME_LINE.match(line)) for line in lines) >= 5})
+                if len(results) == most:
+                    break
+            if len(results) == most:
+                break
     # 有詳細紀錄的排前面，同樣的再比提到幾次
     results.sort(key=lambda r: (r['detail'], r['score']), reverse=True)
     return results
