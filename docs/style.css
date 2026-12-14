@@ -79,3 +79,8 @@ tr.seg td { color: var(--muted); background: var(--card); }
 .loading { text-align: center; color: var(--muted); padding: 24px 0; }
 .empty { text-align: center; color: var(--muted); padding: 30px 0; }
 .sub { font-size: 16px; margin: 22px 0 0; color: var(--muted); }
+
+/* GPX：四格數字、高度剖面 */
+.counts.four { grid-template-columns: repeat(4, 1fr); }
+.profile { width: 100%; height: auto; background: #fff; border-radius: 12px; border: 1px solid var(--line); }
+.profile text { fill: var(--muted); }

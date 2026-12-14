@@ -197,28 +197,140 @@ function loadLeaflet() {
   });
 }
 
-function drawMap(box, points) {
-  if (!points.length) return show(box, h('p', { class: 'hint' }, '這篇沒寫經緯度（例如 N23.525, E120.978），畫不出地圖。'));
+// 公開航跡（右上角打勾才疊上去）：看別人走過哪裡
+const OVERLAYS = {
+  'Happyman 山友航跡': ['https://tile.happyman.idv.tw/mp/wmts/happyman/gm_grid/{z}/{x}/{y}.png', 'Happyman 地圖產生器收集的航跡'],
+  'OSM 公開 GPS 軌跡': ['https://gps.tile.openstreetmap.org/lines/{z}/{x}/{y}.png', '© OpenStreetMap 貢獻者公開的 GPS 軌跡'],
+};
+const KIND_COLOR = { '⛺': '#E0913A', '💧': '#2F6FEB', '📍': '#777' };
+
+// points：⛺💧📍 點　lines：[[lat, lon], ...] 一條條航跡　link：要不要把點照順序連起來
+function drawMap(box, points, lines = [], link = true) {
+  if (!points.length && !lines.length) return show(box, h('p', { class: 'hint' }, '這篇沒寫經緯度（例如 N23.525, E120.978），畫不出地圖。'));
   const mapBox = h('div', { id: 'map' });
   show(box, mapBox,
-    h('p', { class: 'hint' }, '⛺ 橘＝營地　💧 藍＝水源　📍 灰＝其他。灰線照紀錄順序連起來，不是真的軌跡。'),
-    h('details', {}, h('summary', {}, `座標清單（${points.length} 個）`),
-      points.map(p => h('div', { class: 'line' }, h('small', {}, `${p.kind} ${p.day}　${p.lat}, ${p.lon}`), p.label))));
-  if (!navigator.onLine) return show(mapBox, h('p', { class: 'hint' }, '沒有網路，地圖底圖載不了；下面的座標清單還是可以看。'));
+    h('p', { class: 'hint' }, link ? '⛺ 橘＝營地　💧 藍＝水源　📍 灰＝其他。灰線照紀錄順序連起來，不是真的軌跡。右上角可換底圖、疊公開航跡。'
+                                 : '橘線＝航跡　⛺ 營地　💧 水源　📍 其他航點。右上角可換底圖、疊公開航跡。'),
+    points.length ? h('details', {}, h('summary', {}, `${link ? '座標' : '航點'}清單（${points.length} 個）`),
+      points.map(p => h('div', { class: 'line' }, h('small', {}, `${p.kind} ${p.day || ''}${p.ele ? p.ele + 'm' : ''}　${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`), p.label))) : null);
+  if (!navigator.onLine) return show(mapBox, h('p', { class: 'hint' }, '沒有網路，地圖底圖載不了；下面的清單還是可以看。'));
   loadLeaflet().then(() => {
     const map = L.map(mapBox);
-    // 底圖可以切換（右上角）：預設魯地圖，登山最好用
-    const bases = Object.fromEntries(Object.entries(BASEMAPS).map(([name, [url, attribution]]) =>
-      [name, L.tileLayer(url, { maxZoom: 18, minNativeZoom: 7, maxNativeZoom: 18, attribution })]));
-    bases[Object.keys(bases)[0]].addTo(map);
-    L.control.layers(bases, null, { collapsed: true }).addTo(map);
-    const color = { '⛺': '#E0913A', '💧': '#2F6FEB', '📍': '#777' };
-    const line = points.map(p => [p.lat, p.lon]);
-    L.polyline(line, { color: '#999', weight: 2 }).addTo(map);
-    points.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', weight: 2, fillColor: color[p.kind], fillOpacity: 1 })
-      .bindPopup(`${p.kind} ${p.day} ${p.label}`.replace(/[<>&]/g, '')).addTo(map));
-    map.fitBounds(line, { padding: [24, 24], maxZoom: 15 });
-  }).catch(() => show(mapBox, h('p', { class: 'hint' }, '地圖載不了，看下面的座標清單。')));
+    const tile = ([url, attribution]) => L.tileLayer(url, { maxZoom: 18, minNativeZoom: 7, maxNativeZoom: 18, attribution });
+    const bases = Object.fromEntries(Object.entries(BASEMAPS).map(([n, v]) => [n, tile(v)]));
+    const overlays = Object.fromEntries(Object.entries(OVERLAYS).map(([n, v]) => [n, tile(v)]));
+    bases[Object.keys(bases)[0]].addTo(map);                  // 預設魯地圖
+    L.control.layers(bases, overlays, { collapsed: true }).addTo(map);
+    const all = [];
+    lines.forEach(path => { L.polyline(path, { color: '#E0913A', weight: 4 }).addTo(map); all.push(...path); });
+    const dots = points.map(p => [p.lat, p.lon]);
+    if (link && dots.length) L.polyline(dots, { color: '#999', weight: 2 }).addTo(map);
+    points.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', weight: 2, fillColor: KIND_COLOR[p.kind], fillOpacity: 1 })
+      .bindPopup(`${p.kind} ${p.day || ''} ${p.label}${p.ele ? `（${p.ele}m）` : ''}`.replace(/[<>&]/g, '')).addTo(map));
+    all.push(...dots);
+    map.fitBounds(all, { padding: [24, 24], maxZoom: 15 });
+  }).catch(() => show(mapBox, h('p', { class: 'hint' }, '地圖載不了，看下面的清單。')));
+}
+
+// ============================================================
+//  🧭 匯入 GPX（航跡、航點、高度）：在手機裡直接讀檔，不用上網、不用上傳
+// ============================================================
+function kindOf(name) {
+  if (/營|山屋|工寮|獵寮|C\d|迫降/i.test(name)) return '⛺';
+  if (/水|溪|池|泉/.test(name)) return '💧';
+  return '📍';
+}
+function meters(a, b) {                                     // 兩點距離（公尺），地球當成圓球
+  const r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 6371000 * 2 * Math.asin(Math.sqrt(x));
+}
+function parseGpx(xml, name) {
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.querySelector('parsererror') || !doc.getElementsByTagName('gpx').length) throw new Error('這不是 GPX 檔');
+  const tags = (el, t) => [...el.getElementsByTagName(t)];
+  const text = (el, t) => tags(el, t)[0]?.textContent.trim() || '';
+  const pt = el => ({ lat: +el.getAttribute('lat'), lon: +el.getAttribute('lon'), ele: text(el, 'ele') === '' ? null : +text(el, 'ele') });
+  const ok = p => Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
+  // 航跡（trkseg）；沒有航跡就用路線（rte）
+  let segs = tags(doc, 'trkseg').map(s => tags(s, 'trkpt').map(pt).filter(ok)).filter(s => s.length);
+  if (!segs.length) segs = tags(doc, 'rte').map(r => tags(r, 'rtept').map(pt).filter(ok)).filter(s => s.length);
+  const waypoints = tags(doc, 'wpt').map(w => {
+    const p = pt(w), n = text(w, 'name') || '（沒名字）';
+    return { lat: p.lat, lon: p.lon, ele: p.ele === null ? null : Math.round(p.ele), label: n.slice(0, 30), kind: kindOf(n), day: '' };
+  }).filter(ok);
+  if (!segs.length && !waypoints.length) throw new Error('檔案裡沒有航跡也沒有航點');
+  // 距離、爬升（高度變化超過 5 公尺才算，GPS 高度會抖）、最高點、高度剖面
+  let dist = 0, up = 0, down = 0, top = null;
+  const profile = [];
+  for (const seg of segs) {
+    let base = null;
+    seg.forEach((p, i) => {
+      if (i) dist += meters(seg[i - 1], p);
+      if (p.ele === null) return;
+      top = top === null ? p.ele : Math.max(top, p.ele);
+      if (base === null) base = p.ele;
+      else if (Math.abs(p.ele - base) >= 5) { if (p.ele > base) up += p.ele - base; else down += base - p.ele; base = p.ele; }
+      profile.push([dist / 1000, p.ele]);
+    });
+  }
+  const thin = (list, most) => list.filter((_, i) => i % Math.max(1, Math.ceil(list.length / most)) === 0 || i === list.length - 1);
+  return { name, km: +(dist / 1000).toFixed(1), up: Math.round(up), down: Math.round(down), top: top === null ? null : Math.round(top),
+           lines: segs.map(s => thin(s, 1500).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)])),   // 存到手機前先瘦身
+           profile: thin(profile, 300).map(([k, e]) => [+k.toFixed(2), Math.round(e)]), waypoints };
+}
+
+// 高度剖面：自己畫一張小圖（SVG），不用外掛
+function profileSvg(profile) {
+  if (profile.length < 2) return h('p', { class: 'hint' }, '這個檔案沒有高度資料，畫不出剖面。');
+  const W = 600, H = 170, pad = 30, km = profile[profile.length - 1][0] || 1;
+  const eles = profile.map(p => p[1]), lo = Math.min(...eles), hi = Math.max(...eles), span = (hi - lo) || 1;
+  const xy = profile.map(([k, e]) => `${(pad + k / km * (W - pad - 8)).toFixed(1)},${(H - 20 - (e - lo) / span * (H - 40)).toFixed(1)}`).join(' ');
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, txt) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (txt) e.textContent = txt; return e; };
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'profile' });
+  svg.append(el('polygon', { points: `${pad},${H - 20} ${xy} ${W - 8},${H - 20}`, fill: '#DCE6E1' }),
+             el('polyline', { points: xy, fill: 'none', stroke: '#1F3A34', 'stroke-width': 2 }),
+             el('text', { x: 2, y: 22, 'font-size': 12 }, `${hi}m`), el('text', { x: 2, y: H - 22, 'font-size': 12 }, `${lo}m`),
+             el('text', { x: pad, y: H - 4, 'font-size': 12 }, '0'), el('text', { x: W - 60, y: H - 4, 'font-size': 12 }, `${km.toFixed(1)} km`));
+  return svg;
+}
+
+$('gpx-file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  openTab('read');
+  try {
+    const data = parseGpx(await file.text(), file.name.replace(/\.gpx$/i, ''));
+    drawGpx({ id: 'gpx-' + file.name + '-' + file.size, type: 'gpx', title: '🧭 ' + data.name, data, savedAt: Date.now() }, false);
+  } catch (err) {
+    show($('read-result'), h('div', { class: 'empty' }, '😢 ' + err.message));
+  }
+  e.target.value = '';
+};
+
+function drawGpx(item, saved) {
+  const d = item.data;
+  const saveBtn = h('button', { class: 'primary wide' }, saved ? '✓ 已存在手機' : '💾 存到手機（離線可看）');
+  saveBtn.onclick = () => {
+    try { store.put(item); saveBtn.textContent = '✓ 已存在手機'; }
+    catch { note('手機空間不夠存這條航跡'); }
+  };
+  const mapArea = h('div', {});
+  const water = d.waypoints.filter(w => w.kind === '💧'), camps = d.waypoints.filter(w => w.kind === '⛺');
+  show($('read-result'),
+    h('div', { class: 'card' }, h('div', { class: 'title' }, item.title)),
+    h('div', { class: 'counts four' },
+      h('div', {}, h('b', {}, d.km), h('span', {}, '公里')),
+      h('div', {}, h('b', {}, d.up), h('span', {}, '爬升 m')),
+      h('div', {}, h('b', {}, d.down), h('span', {}, '下降 m')),
+      h('div', {}, h('b', {}, d.top ?? '—'), h('span', {}, '最高 m'))),
+    saveBtn,
+    h('h2', {}, '⛰️ 高度剖面'), profileSvg(d.profile),
+    h('h2', {}, '🗺️ 航跡和航點'), mapArea,
+    water.length || camps.length ? h('div', {}, h('h2', {}, '💧 水源、⛺ 營地航點'),
+      [...water, ...camps].map(w => h('div', { class: 'line' }, h('small', {}, `${w.kind} ${w.ele ? w.ele + 'm　' : ''}${w.lat.toFixed(5)}, ${w.lon.toFixed(5)}`), w.label))) : null);
+  drawMap(mapArea, d.waypoints, d.lines, false);
 }
 
 // ============================================================
@@ -336,7 +448,7 @@ function drawSaved() {
   const list = store.all();
   if (!list.length) return show($('saved-list'), h('div', { class: 'empty' }, '還沒有存任何東西。整理完按「💾 存到手機」。'));
   show($('saved-list'), list.map(item => h('div', { class: 'card' },
-    h('div', { class: 'meta' }, { est: '⏱️ 估時表', water: '💧 水源時間表' }[item.type] || '📝 紀錄',
+    h('div', { class: 'meta' }, { est: '⏱️ 估時表', water: '💧 水源時間表', gpx: '🧭 GPX 航跡' }[item.type] || '📝 紀錄',
       '・存於 ' + new Date(item.savedAt).toLocaleDateString('zh-TW')),
     h('div', { class: 'title' }, item.title),
     h('div', { class: 'acts' },
@@ -344,7 +456,10 @@ function drawSaved() {
       h('button', { onclick: () => { if (confirm('從這支手機刪掉「' + item.title + '」？')) { store.remove(item.id); drawSaved(); } } }, '刪除')))));
 }
 function openSaved(item) {
-  if (item.type === 'water') {
+  if (item.type === 'gpx') {
+    openTab('read');
+    drawGpx(item, true);
+  } else if (item.type === 'water') {
     openTab('search');
     drawWater(item, true, $('water-result'));
     $('water-result').scrollIntoView();
