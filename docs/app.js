@@ -93,7 +93,7 @@ $('search-form').onsubmit = async e => {
     h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(name + ' 紀錄 (site:hiking.biji.co OR site:ptt.cc)')}`, target: '_blank' }, '🌐 Google 搜健行筆記'),
     h('a', { href: `https://www.google.com/search?q=${encodeURIComponent(name + ' 紀錄 site:facebook.com')}`, target: '_blank' }, '📘 Google 搜臉書'));
   $('search-links').hidden = false;
-  show($('search-list'), loading('到 PTT、清大山社找「' + name + '」…'));
+  show($('search-list'), loading('到 PTT、清大、登山補給站找「' + name + '」…'));
   try {
     found = await call('/search?name=' + q);
     drawFound();

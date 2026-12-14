@@ -1,7 +1,7 @@
 // Service Worker：手機 App 的「離線管家」
 // 第一次打開時，把 App 本身（畫面、程式、圖示）存進手機；之後沒網路也打得開。
 // 紀錄資料不在這裡存，是 app.js 按「存到手機」時存進 localStorage。
-const CACHE = 'trip-helper-v2';
+const CACHE = 'trip-helper-v3';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
                'zhaohua.woff2', 'icons/icon-192.png', 'icons/icon-512.png'];
 
