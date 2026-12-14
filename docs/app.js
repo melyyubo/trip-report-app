@@ -172,7 +172,21 @@ function drawWater(item, saved, box) {
 // ============================================================
 //  🗺️ 地圖（學 Komoot：把紀錄裡寫的座標畫出來）
 //  地圖套件 Leaflet 要用到時才下載；沒網路就只顯示座標清單
+//  底圖可切換：魯地圖、Happyman 紙本風格、OpenTopoMap、臺灣通用電子地圖、OpenStreetMap
 // ============================================================
+// 底圖：名稱 → [圖磚網址, 出處]（每一家都要註明出處）
+const BASEMAPS = {
+  '魯地圖（登山用）': ['https://tiles.rudymap.tw/latest/{z}/{x}/{y}.png',
+                   '魯地圖 Rudy (MOI.OSM Taiwan TOPO) rudymap.tw | © OpenStreetMap 貢獻者 | 等高線：內政部、JAXA AW3D30'],
+  'Happyman 紙本風格': ['https://tile.happyman.idv.tw/mp/wmts/rudy_twmap/gm_grid/{z}/{x}/{y}.png',
+                   '魯地圖 MOI.OSM Taiwan TOPO © OpenStreetMap 貢獻者，Happyman 地圖產生器繪製'],
+  'OpenTopoMap（等高線）': ['https://tile.opentopomap.org/{z}/{x}/{y}.png',
+                   '© OpenStreetMap 貢獻者, SRTM｜© OpenTopoMap (CC-BY-SA)'],
+  '臺灣通用電子地圖': ['https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}',
+                   '內政部國土測繪中心'],
+  'OpenStreetMap（街道）': ['https://tile.openstreetmap.org/{z}/{x}/{y}.png', '© OpenStreetMap 貢獻者'],
+};
+
 function loadLeaflet() {
   if (window.L) return Promise.resolve();
   return new Promise((ok, fail) => {
@@ -193,8 +207,11 @@ function drawMap(box, points) {
   if (!navigator.onLine) return show(mapBox, h('p', { class: 'hint' }, '沒有網路，地圖底圖載不了；下面的座標清單還是可以看。'));
   loadLeaflet().then(() => {
     const map = L.map(mapBox);
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-      { maxZoom: 17, attribution: '© OpenStreetMap' }).addTo(map);
+    // 底圖可以切換（右上角）：預設魯地圖，登山最好用
+    const bases = Object.fromEntries(Object.entries(BASEMAPS).map(([name, [url, attribution]]) =>
+      [name, L.tileLayer(url, { maxZoom: 18, minNativeZoom: 7, maxNativeZoom: 18, attribution })]));
+    bases[Object.keys(bases)[0]].addTo(map);
+    L.control.layers(bases, null, { collapsed: true }).addTo(map);
     const color = { '⛺': '#E0913A', '💧': '#2F6FEB', '📍': '#777' };
     const line = points.map(p => [p.lat, p.lon]);
     L.polyline(line, { color: '#999', weight: 2 }).addTo(map);
