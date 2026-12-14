@@ -7,7 +7,7 @@
 // 後端在哪裡：在自己電腦測試時用本機，放上網後用 Render
 const API = ['localhost', '127.0.0.1'].includes(location.hostname)
   ? 'http://127.0.0.1:8000'
-  : 'https://trip-report-api.onrender.com';
+  : 'https://trip-report-api-sg.onrender.com';
 const ICONS = { 營地: '⛺', 水源: '💧', 路況: '🥾', 植被: '🌲', 地形落差: '⛰️' };
 const $ = id => document.getElementById(id);
 
