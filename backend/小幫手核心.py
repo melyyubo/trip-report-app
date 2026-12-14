@@ -460,6 +460,37 @@ def fuzzy_has(search, line):
     return fuzz.partial_ratio(search, line) >= 66
 
 
+def waypoint_kind(name):
+    """航點名字 → ⛺ 營地、💧 水源、📍 其他"""
+    if re.search(r'營|山屋|工寮|獵寮|C\d|迫降', name, re.I):
+        return '⛺'
+    if re.search(r'水|溪|池|泉', name):
+        return '💧'
+    return '📍'
+
+
+def gpx_waypoints(gpx):
+    """GPX 裡的航點（wpt）：[{'lat', 'lon', 'label', 'kind', 'ele'}, ...]"""
+    return [{'lat': w.latitude, 'lon': w.longitude, 'label': (w.name or '（沒名字）').strip()[:30],
+             'kind': waypoint_kind(w.name or ''), 'ele': round(w.elevation) if w.elevation is not None else None,
+             'day': ''}
+            for w in gpx.waypoints if -90 <= w.latitude <= 90 and -180 <= w.longitude <= 180]
+
+
+def elevation_profile(segments, most=400):
+    """高度剖面：[{'km': 走了幾公里, 'ele': 高度}, ...]，最多 most 個點"""
+    rows, km, last = [], 0.0, None
+    for segment in segments:
+        for p in segment:
+            if last is not None:
+                km += haversine_distance(last.latitude, last.longitude, p.latitude, p.longitude) / 1000
+            last = p
+            if p.elevation is not None:
+                rows.append({'km': round(km, 2), 'ele': round(p.elevation)})
+    step = max(1, len(rows) // most)
+    return rows[::step] + rows[-1:] if rows else []
+
+
 def gpx_summary(file, name='軌跡'):
     """讀 GPX 軌跡檔，算出總距離、總爬升、最高點，和畫地圖用的點"""
     gpx = gpxpy.parse(file)
@@ -477,6 +508,8 @@ def gpx_summary(file, name='軌跡'):
         'up': round(up),
         'down': round(down),
         'top': round(max(heights)) if heights else None,
+        'waypoints': gpx_waypoints(gpx),
+        'profile': elevation_profile(segments),
         'segments': [[{'lat': p.latitude, 'lon': p.longitude} for p in segment]
                      for segment in segments],
     }
