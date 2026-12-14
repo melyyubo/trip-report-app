@@ -182,6 +182,7 @@ def search_keepon(word):
     return found
 
 
+@functools.lru_cache(maxsize=128)          # 讀過的文章記起來：做水源表、估時表不用再抓一次
 def get_text(url):
     """看網址是哪個網站，用對應的方法抓"""
     if 'keepon.com.tw' in url:
@@ -755,6 +756,7 @@ def find_articles(name, most=SEARCH_RESULT_LIMIT):
                 results.append({'title': title, 'url': url, 'source': source, 'date': find_date(text),
                                 'popularity': popularity.get(url), 'score': score, 'region': regions,
                                 'keywords': day_keywords(lines, 6), 'mention': first_mention(text, words),
+                                'tags': road_tags(text),
                                 'detail': sum(bool(TIME_LINE.match(line)) for line in lines) >= 5})
                 if len(results) == most:
                     break
@@ -849,3 +851,122 @@ def estimate_table(marks, records):
         rows.append(row)
     hit = {n: sum(1 for t in times[n] if t[0]) for n in names}
     return rows, hit
+
+
+# ============================================================
+#  路況標籤、水源時間表、座標地圖
+#  （參考國外網站的做法：WTA 的路況標籤、PCT 水源報告的「日期＋有沒有水」、
+#    Komoot 把營地水源畫在地圖上。只學設計，程式是自己寫的）
+# ============================================================
+
+# ---------- 🏷️ 路況標籤：一篇紀錄寫到這些字，就貼上這張標籤 ----------
+ROAD_TAGS = {
+    '🪨崩塌': ['崩壁', '崩塌', '崩坍', '大崩', '崩落', '碎石坡', '崩溝'],
+    '🌲倒木': ['倒木'],
+    '🌾芒草': ['芒草', '密竹', '鑽竹', '箭竹海', '竹林鑽'],
+    '🌊溯溪': ['溯溪', '渡溪', '涉溪', '過溪', '溪谷行', '走溪'],
+    '❄️雪': ['積雪', '冰雪', '結冰', '雪況', '冰爪', '雪地', '下雪'],
+    '🐝蜂': ['虎頭蜂', '蜂窩', '黃蜂', '蜂螫', '被叮'],
+    '🧭路跡不明': ['路跡不明', '無路跡', '路跡消失', '路跡模糊', '沒路跡', '無明顯路跡',
+               '開路', '布條稀疏', '找路', '路跡不清'],
+}
+
+
+def road_tags(text):
+    """回傳這篇有哪些路況標籤，例如 ['🪨崩塌', '🌊溯溪']"""
+    return [tag for tag, words in ROAD_TAGS.items() if any(w in text for w in words)]
+
+
+# ---------- 💧 水源時間表 ----------
+# 由上往下比，先比到的算數（「沒水」要先比，不然會被「水」搶走）
+WATER_STATUS = [
+    ('❌乾涸', ['乾涸', '沒水', '無水', '乾掉', '已乾', '乾枯', '枯水', '沒有水', '斷水']),
+    ('⚠️水小', ['水小', '細流', '水量小', '水量不大', '小水', '滴水', '水少', '混濁', '濁', '接水', '慢慢']),
+    ('✅有水', ['取水', '裝水', '打水', '有水', '水量大', '水大', '活水', '充足', '充沛', '溪水',
+              '水量穩定', '水量豐', '水源']),
+]
+
+
+def water_status(line):
+    for status, words in WATER_STATUS:
+        if any(w in line for w in words):
+            return status
+    return '❔沒寫'
+
+
+# 名字裡不能有這些字（「沿途有水源」「離溪」「本日路程無水源」都不是地名）
+WATER_NAME = re.compile(r'((?:(?![有無沒離的程途在到過往從於和與是])[\u4e00-\u9fffA-Za-z0-9]){2,8}'
+                        r'(?:水源|水池|水塘|看天池|水潭|溪|池|泉))')
+BAD_PLACE = ('上次', '接上', '來到', '腰繞', '下到', '抵達', '本日', '左右', '三人', '陡', '返回', '回到')
+
+
+def water_points(text):
+    """一篇紀錄裡的水源：[{'place', 'status', 'line'}, ...]（同一個地點只留第一次）"""
+    found = {}
+    for r in classify(text)['水源']:
+        if r['time']:                        # 有時間的行：地點就在時間後面
+            place = r['place']
+        else:                                # 沒時間的句子：找「○○水池、○○溪」這種名字
+            m = WATER_NAME.search(r['line'])
+            place = m.group(1) if m else ''
+        place = place.split('/')[0]          # 「看天池/休」→「看天池」
+        if not place or place.startswith(BAD_PLACE):
+            continue
+        found.setdefault(place, {'place': place, 'status': water_status(r['line']),
+                                 'line': r['line'][:40]})
+    return list(found.values())
+
+
+def water_table(records):
+    """records = {欄名（例如「2026/09 補給站」）: 紀錄文字}
+    回傳表格 rows：一列一個水源，一欄一篇紀錄，格子是「✅有水｜那一句」"""
+    rows = []                                # [{'水源': 地名, 欄名: 格子, ...}]
+    keys = []                                # 每一列的比對用名字
+    for column, text in records.items():
+        for w in water_points(text):
+            key = mark_key(w['place'])
+            if not key:
+                continue
+            # 跟已有的水源比：很像（85 分以上）就算同一個
+            same = next((i for i, k in enumerate(keys) if fuzz.ratio(k, key) >= 85), None)
+            if same is None:
+                rows.append({'水源': w['place']})
+                keys.append(key)
+                same = len(rows) - 1
+            rows[same].setdefault(column, f"{w['status']}｜{w['line']}")
+    for row in rows:                         # 沒提到的格子
+        for column in records:
+            row.setdefault(column, '')
+    # 好幾篇都提到、而且有寫狀況的水源排前面
+    def useful(row):
+        cells = [row[c] for c in records if row[c]]
+        return len(cells), sum(not c.startswith('❔') for c in cells)
+    return sorted(rows, key=useful, reverse=True)
+
+
+# ---------- 🗺️ 座標：紀錄裡寫的經緯度 ----------
+# 常見寫法：N23.52535°, E120.97898°　或　23.52535, 120.97898（台灣的緯度 21～26、經度 119～122）
+COORD_NE = re.compile(r'N\s*(2[1-6]\.\d{3,})\s*°?\s*[,，、/\s]*\s*E\s*(1[12]\d\.\d{3,})')
+COORD_NUM = re.compile(r'(?<![\d.])(2[1-6]\.\d{4,})\s*°?\s*[,，、/\s]\s*(1[12]\d\.\d{4,})(?![\d.])')
+
+
+def find_coords(text):
+    """回傳 [{'lat', 'lon', 'label', 'kind', 'day'}, ...]；kind 是 ⛺ 💧 📍"""
+    points, seen = [], set()
+    for r in tag_lines(text):
+        line = r['line']
+        for m in list(COORD_NE.finditer(line)) + list(COORD_NUM.finditer(line)):
+            lat, lon = float(m.group(1)), float(m.group(2))
+            if not (21 <= lat <= 26 and 119 <= lon <= 122.5) or (round(lat, 4), round(lon, 4)) in seen:
+                continue
+            seen.add((round(lat, 4), round(lon, 4)))
+            rest = line[:m.start()] + ' ' + line[m.end():]
+            rest = re.sub(r'H\s?\d{3,4}\s?[Mm]?|[°()（）,，]', ' ', rest)   # 拿掉高度、括號、度數符號
+            label = re.sub(r'\s+', ' ', rest).strip()[:24]
+            if not re.search(r'[\u4e00-\u9fff]', label):          # 沒有中文字＝沒寫名字
+                label = ''
+            kind = '⛺' if any(w in line for w in keywords['營地']) else \
+                   '💧' if any(w in line for w in keywords['水源']) else '📍'
+            points.append({'lat': lat, 'lon': lon, 'label': label or '（沒寫名字）', 'kind': kind,
+                           'day': day_label(r['day']) if r['day'] else ''})
+    return points

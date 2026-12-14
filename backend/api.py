@@ -4,6 +4,7 @@
 #    /search    輸入山名 → 找紀錄
 #    /analyze   給網址或貼上的文字 → 五類重點＋每日提醒
 #    /estimate  地標＋好幾篇紀錄 → 記錄估時表
+#    /water     好幾篇紀錄 → 水源時間表
 #  本機執行：uvicorn api:app --reload   （再打開 http://127.0.0.1:8000/docs 可以試按）
 # ============================================================
 from fastapi import FastAPI, HTTPException
@@ -20,6 +21,10 @@ app.add_middleware(CORSMiddleware, allow_origins=['*'], allow_methods=['*'], all
 class AnalyzeIn(BaseModel):
     url: str = ''
     text: str = ''
+
+
+class WaterIn(BaseModel):
+    records: list[list[str]]          # [[欄名（日期＋來源）, 網址], ...]
 
 
 class EstimateIn(BaseModel):
@@ -58,6 +63,8 @@ def analyze(body: AnalyzeIn):
         # 每一類只回傳 App 會顯示的東西：在哪段路、那一句
         'categories': {name: [{'seg': r['seg'], 'line': r['line']} for r in rows]
                        for name, rows in result.items()},
+        'tags': core.road_tags(text),
+        'points': core.find_coords(text),     # 紀錄裡寫的座標，App 畫地圖用
         'alerts': [{'day': a['day'], 'words': a['words'], 'flags': core.alert_flags(a),
                     'water': a['water'], 'carry': a['carry'], 'camp_mid': a['camp_mid']}
                    for a in alerts],
@@ -77,3 +84,18 @@ def estimate(body: EstimateIn):
         raise HTTPException(400, '至少要 2 個地標、1 篇讀得到的紀錄')
     rows, hit = core.estimate_table(marks, records)
     return {'columns': list(rows[0].keys()), 'rows': rows, 'hit': hit, 'failed': failed}
+
+
+@app.post('/water')
+def water(body: WaterIn):
+    records, failed = {}, []
+    for column, url in body.records[:8]:   # 最多 8 篇，免費主機才不會跑太久
+        while column in records:
+            column += "'"
+        try:
+            records[column] = core.get_text(url)
+        except Exception:
+            failed.append(column)
+    if not records:
+        raise HTTPException(400, '這幾篇紀錄都讀不到')
+    return {'columns': ['水源', *records], 'rows': core.water_table(records), 'failed': failed}
