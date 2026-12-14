@@ -58,6 +58,14 @@ summary { font-weight: 700; cursor: pointer; }
                 border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 14px; }
 .picked .item button { padding: 2px 10px; font-size: 13px; }
 .table-wrap { overflow-x: auto; margin: 12px 0; }
+/* 路況標籤 */
+.tagbar { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.tagbar button { padding: 4px 10px; font-size: 13px; border-radius: 999px; }
+.tagbar button.on { background: var(--green); color: var(--bg); border-color: var(--green); }
+.tag { display: inline-block; background: var(--peach); color: var(--brown); border-radius: 999px; padding: 1px 9px; font-size: 13px; margin: 3px 4px 0 0; }
+/* 地圖 */
+#map { height: 300px; border-radius: 14px; margin: 10px 0; }
+.water-ok { color: #2E7D4F; } .water-bad { color: #C4302B; }
 table { border-collapse: collapse; font-size: 13px; min-width: 100%; background: #fff; }
 th, td { border: 1px solid var(--line); padding: 6px 8px; white-space: nowrap; }
 th { background: var(--green); color: var(--bg); position: sticky; top: 0; }

@@ -83,6 +83,7 @@ const store = {
 //  🔎 搜尋
 // ============================================================
 let found = [];
+let tagPick = [];                                   // 使用者點選的路況標籤
 $('search-form').onsubmit = async e => {
   e.preventDefault();
   const name = $('search-name').value.trim();
@@ -96,6 +97,8 @@ $('search-form').onsubmit = async e => {
   show($('search-list'), loading('到 PTT、清大、登山補給站找「' + name + '」…'));
   try {
     found = await call('/search?name=' + q);
+    tagPick = [];
+    $('water-result').replaceChildren();
     drawFound();
   } catch (err) {
     show($('search-list'), h('div', { class: 'empty' }, '😢 ' + err.message));
@@ -104,21 +107,101 @@ $('search-form').onsubmit = async e => {
 
 function drawFound() {
   if (!found.length) {
+    $('tag-filter').hidden = true;
     return show($('search-list'), h('div', { class: 'empty' }, '找不到紀錄。試試完整山名，或用上面的 Google 找。'));
   }
-  show($('search-list'), found.map(r => h('div', { class: 'card' },
+  // 🏷️ 路況標籤（學 WTA）：點一下只看有這種路況的紀錄
+  const allTags = [...new Set(found.flatMap(r => r.tags || []))];
+  $('tag-filter').hidden = !allTags.length;
+  show($('tag-filter'), h('span', { class: 'hint' }, '只看有：'), allTags.map(t => h('button', {
+    class: tagPick.includes(t) ? 'on' : '',
+    onclick: () => { tagPick = tagPick.includes(t) ? tagPick.filter(x => x !== t) : [...tagPick, t]; drawFound(); },
+  }, t)));
+  const list = found.filter(r => tagPick.every(t => (r.tags || []).includes(t)));
+  const waterBtn = h('button', { class: 'wide', onclick: () => makeWater(list) }, '💧 水源時間表（比較這些詳細紀錄）');
+  if (!list.length) return show($('search-list'), h('div', { class: 'empty' }, '沒有符合的紀錄，少選幾個標籤試試。'));
+  show($('search-list'), waterBtn, list.map(r => h('div', { class: 'card' },
     h('div', { class: 'meta' },
       h('span', { class: 'chip date' }, '🗓️ ' + (r.date || '日期不明')),
       h('span', { class: 'chip' }, r.source),
       h('span', { class: r.detail ? 'chip' : 'chip warn' }, r.detail ? '📝 詳細紀錄' : '📋 只有行程表'),
       `📍 ${r.region.join('、') || '看不出地區'}・提到 ${r.score} 次`),
     h('div', { class: 'title' }, r.title),
+    (r.tags || []).length ? h('div', {}, r.tags.map(t => h('span', { class: 'tag' }, t))) : null,
     h('div', {}, (r.keywords || []).map(w => h('span', { class: 'mini' }, w))),
     r.mention ? h('div', { class: 'said' }, '💬「' + r.mention + '…」') : null,
     h('div', { class: 'acts' },
       h('button', { class: 'primary', onclick: () => readUrl(r.url, r.title) }, '整理'),
       h('a', { class: 'btn', href: r.url, target: '_blank' }, '原文'),
       h('button', { onclick: ev => { pick(r.title, r.url); ev.target.textContent = '✓ 已加'; } }, '＋估時')))));
+}
+
+// ============================================================
+//  💧 水源時間表（學 PCT 水源報告：同一個水源，不同日期怎麼說）
+// ============================================================
+async function makeWater(list) {
+  const use = list.filter(r => r.detail).slice(0, 8);
+  if (!use.length) return note('這些都只有行程表，沒有詳細紀錄可以比');
+  show($('water-result'), loading(`讀 ${use.length} 篇紀錄、挑出水源中…`));
+  $('water-result').scrollIntoView({ behavior: 'smooth' });
+  try {
+    const data = await call('/water', { records: use.map(r => [`${r.date || '日期不明'} ${r.source}`, r.url]) });
+    drawWater({ id: 'water-' + Date.now(), type: 'water', title: `水源時間表：${$('search-name').value.trim()}`,
+                data, savedAt: Date.now() }, false, $('water-result'));
+  } catch (err) {
+    show($('water-result'), h('div', { class: 'empty' }, '😢 ' + err.message));
+  }
+}
+
+function drawWater(item, saved, box) {
+  const { columns, rows, failed = [] } = item.data;
+  const saveBtn = h('button', { class: 'primary' }, saved ? '✓ 已存在手機' : '💾 存到手機');
+  saveBtn.onclick = () => { store.put(item); saveBtn.textContent = '✓ 已存在手機'; };
+  const cellClass = v => v.startsWith('✅') ? 'water-ok' : v.startsWith('❌') ? 'water-bad' : '';
+  show(box,
+    h('h2', {}, '💧 ' + item.title),
+    failed.length ? h('p', { class: 'hint' }, '讀不到：' + failed.join('、')) : null,
+    rows.length ? h('div', { class: 'table-wrap' }, h('table', {},
+      h('tr', {}, columns.map(c => h('th', {}, c))),
+      rows.map(r => h('tr', {}, columns.map(c => h('td', { class: cellClass(r[c] || '') }, r[c] || ''))))))
+      : h('p', { class: 'hint' }, '這幾篇沒挑到有名字的水源。'),
+    h('p', { class: 'hint' }, '✅有水　⚠️水小／混濁　❌乾涸　❔有提到但沒寫狀況。程式自動挑的，出發前請看原文確認。'),
+    h('div', { class: 'row' }, saveBtn, h('button', { onclick: () => downloadCsv(columns, rows, '水源時間表.csv') }, '📥 下載')));
+}
+
+// ============================================================
+//  🗺️ 地圖（學 Komoot：把紀錄裡寫的座標畫出來）
+//  地圖套件 Leaflet 要用到時才下載；沒網路就只顯示座標清單
+// ============================================================
+function loadLeaflet() {
+  if (window.L) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    document.head.append(h('link', { rel: 'stylesheet', href: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css' }));
+    const s = h('script', { src: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js' });
+    s.onload = ok; s.onerror = fail;
+    document.head.append(s);
+  });
+}
+
+function drawMap(box, points) {
+  if (!points.length) return show(box, h('p', { class: 'hint' }, '這篇沒寫經緯度（例如 N23.525, E120.978），畫不出地圖。'));
+  const mapBox = h('div', { id: 'map' });
+  show(box, mapBox,
+    h('p', { class: 'hint' }, '⛺ 橘＝營地　💧 藍＝水源　📍 灰＝其他。灰線照紀錄順序連起來，不是真的軌跡。'),
+    h('details', {}, h('summary', {}, `座標清單（${points.length} 個）`),
+      points.map(p => h('div', { class: 'line' }, h('small', {}, `${p.kind} ${p.day}　${p.lat}, ${p.lon}`), p.label))));
+  if (!navigator.onLine) return show(mapBox, h('p', { class: 'hint' }, '沒有網路，地圖底圖載不了；下面的座標清單還是可以看。'));
+  loadLeaflet().then(() => {
+    const map = L.map(mapBox);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      { maxZoom: 17, attribution: '© OpenStreetMap' }).addTo(map);
+    const color = { '⛺': '#E0913A', '💧': '#2F6FEB', '📍': '#777' };
+    const line = points.map(p => [p.lat, p.lon]);
+    L.polyline(line, { color: '#999', weight: 2 }).addTo(map);
+    points.forEach(p => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', weight: 2, fillColor: color[p.kind], fillOpacity: 1 })
+      .bindPopup(`${p.kind} ${p.day} ${p.label}`.replace(/[<>&]/g, '')).addTo(map));
+    map.fitBounds(line, { padding: [24, 24], maxZoom: 15 });
+  }).catch(() => show(mapBox, h('p', { class: 'hint' }, '地圖載不了，看下面的座標清單。')));
 }
 
 // ============================================================
@@ -149,6 +232,7 @@ function drawRead(item, saved) {
   const d = item.data;
   const saveBtn = h('button', { class: 'primary wide' }, saved ? '✓ 已存在手機' : '💾 存到手機（離線可看）');
   saveBtn.onclick = () => { store.put(item); saveBtn.textContent = '✓ 已存在手機'; };
+  const mapArea = h('div', {});
   show($('read-result'),
     h('div', { class: 'card' },
       h('div', { class: 'meta' }, h('span', { class: 'chip date' }, '🗓️ ' + (d.date || '日期不明')), `共 ${d.total} 行`),
@@ -156,7 +240,10 @@ function drawRead(item, saved) {
       item.url ? h('a', { href: item.url, target: '_blank' }, '↗️ 看原文') : null),
     h('div', { class: 'counts' }, Object.entries(d.categories).map(([name, rows]) =>
       h('div', {}, h('b', {}, rows.length), h('span', {}, ICONS[name] + name)))),
+    (d.tags || []).length ? h('div', {}, d.tags.map(t => h('span', { class: 'tag' }, t))) : null,
     saveBtn,
+    h('h2', {}, '🗺️ 座標地圖'),
+    mapArea,
     h('h2', {}, '📅 每日提醒'),
     d.alerts.length ? d.alerts.map(a => h('div', { class: 'day' },
       h('h3', {}, a.day),
@@ -171,6 +258,7 @@ function drawRead(item, saved) {
       rows.length ? rows.map(r => h('div', { class: 'line' }, h('small', {}, r.seg), r.line))
         : h('p', { class: 'hint' }, '紀錄裡沒寫到')))
   );
+  drawMap(mapArea, d.points || []);
 }
 
 // ============================================================
@@ -217,10 +305,10 @@ function drawEstimate(item, saved, box) {
 }
 
 // 存成 CSV：Excel 打得開；前面加 ﻿，Excel 才認得中文
-function downloadCsv(columns, rows) {
+function downloadCsv(columns, rows, filename = '記錄估時表.csv') {
   const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const csv = '﻿' + [columns, ...rows.map(r => columns.map(c => r[c]))].map(r => r.map(cell).join(',')).join('\n');
-  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: '記錄估時表.csv' });
+  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: filename });
   a.click();
 }
 
@@ -231,7 +319,7 @@ function drawSaved() {
   const list = store.all();
   if (!list.length) return show($('saved-list'), h('div', { class: 'empty' }, '還沒有存任何東西。整理完按「💾 存到手機」。'));
   show($('saved-list'), list.map(item => h('div', { class: 'card' },
-    h('div', { class: 'meta' }, item.type === 'est' ? '⏱️ 估時表' : '📝 紀錄',
+    h('div', { class: 'meta' }, { est: '⏱️ 估時表', water: '💧 水源時間表' }[item.type] || '📝 紀錄',
       '・存於 ' + new Date(item.savedAt).toLocaleDateString('zh-TW')),
     h('div', { class: 'title' }, item.title),
     h('div', { class: 'acts' },
@@ -239,7 +327,11 @@ function drawSaved() {
       h('button', { onclick: () => { if (confirm('從這支手機刪掉「' + item.title + '」？')) { store.remove(item.id); drawSaved(); } } }, '刪除')))));
 }
 function openSaved(item) {
-  if (item.type === 'est') {
+  if (item.type === 'water') {
+    openTab('search');
+    drawWater(item, true, $('water-result'));
+    $('water-result').scrollIntoView();
+  } else if (item.type === 'est') {
     openTab('est');
     drawEstimate(item, true, $('est-result'));
   } else {
