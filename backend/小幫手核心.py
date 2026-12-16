@@ -491,6 +491,92 @@ def elevation_profile(segments, most=400):
     return rows[::step] + rows[-1:] if rows else []
 
 
+# ⏱️ 從 GPX 估時：Tobler 登山公式
+#   速度（公里/小時）＝ 6 × e^(−3.5 × |坡度 + 0.05|)
+#   平地約 5 km/h；微微下坡（坡度 −5%）最快 6 km/h；越陡越慢，太陡的下坡也會慢
+def tobler_minutes(meters, rise):
+    """走 meters 公尺、高度變化 rise 公尺，要幾分鐘（純走路，不含休息）"""
+    if meters <= 0:
+        return 0.0
+    slope = max(-1.0, min(1.0, rise / meters))      # 坡度上限 100%，避免 GPS 高度亂跳算出怪數字
+    speed = 6 * math.exp(-3.5 * abs(slope + 0.05))
+    return meters / 1000 / speed * 60
+
+
+def track_pieces(segments, step=50):
+    """把航跡切成約 50 公尺一小段（GPS 高度會抖，太短的小段坡度不準）
+    回傳 [{'km': 走到這裡共幾公里, 'm', 'rise', 'min': Tobler 分鐘, 'time'}]"""
+    pieces, km = [], 0.0
+    for segment in segments:
+        start = segment[0]
+        dist = 0.0
+        for a, b in zip(segment, segment[1:]):
+            dist += haversine_distance(a.latitude, a.longitude, b.latitude, b.longitude)
+            if dist >= step or b is segment[-1]:
+                rise = (b.elevation - start.elevation) if None not in (b.elevation, start.elevation) else 0
+                km += dist / 1000
+                pieces.append({'km': km, 'm': dist, 'rise': rise, 'min': tobler_minutes(dist, rise),
+                               'lat': b.latitude, 'lon': b.longitude, 'time': b.time, 'start_time': start.time})
+                start, dist = b, 0.0
+    return pieces
+
+
+def moving_minutes(pieces):
+    """真的在走路的時間：每小段速度至少 0.5 km/h、而且中間沒停超過 10 分鐘，才算在走"""
+    total = 0.0
+    for p in pieces:
+        if p['time'] and p['start_time']:
+            gap = (p['time'] - p['start_time']).total_seconds() / 60
+            if 0 < gap <= 10 or (gap > 0 and p['m'] / 1000 / (gap / 60) >= 0.5):
+                total += min(gap, 10 + p['min'])
+    return total
+
+
+def time_plan(gpx, segments):
+    """分段估時：有航點就「航點到航點」，沒有就每 1 公里一段
+    回傳 {'splits': [...], 'est': 全程 Tobler 分鐘, 'moving': 實際走路分鐘, 'elapsed': 實際總共分鐘, 'factor': 你的腳程係數}"""
+    pieces = track_pieces(segments)
+    if not pieces:
+        return None
+    # 航點對到航跡上最近的一小段（300 公尺內才算在路上）
+    marks = []
+    for w in gpx.waypoints:
+        best = min(range(len(pieces)), key=lambda i: haversine_distance(
+            w.latitude, w.longitude, pieces[i]['lat'], pieces[i]['lon']))
+        if haversine_distance(w.latitude, w.longitude, pieces[best]['lat'], pieces[best]['lon']) <= 300:
+            marks.append((best, waypoint_kind(w.name or '') + ' ' + (w.name or '航點').strip()[:20]))
+    marks = sorted(dict(marks[::-1]).items())                         # 同一個位置只留一個
+    if len(marks) < 1:
+        total_km = pieces[-1]['km']
+        marks, k = [], 1
+        for i, p in enumerate(pieces):
+            if p['km'] >= k and total_km - p['km'] > 0.3:            # 最後不到 300 公尺就不另外切
+                marks.append((i, f'{k} 公里'))
+                k += 1
+    stops = [(-1, '🚩 起點')] + [m for m in marks if m[0] < len(pieces) - 1] + [(len(pieces) - 1, '🏁 終點')]
+    first_time = pieces[0]['start_time']
+    splits = []
+    for (a, name_a), (b, name_b) in zip(stops, stops[1:]):
+        part = pieces[a + 1:b + 1]
+        if not part:
+            continue
+        t0 = pieces[a]['time'] if a >= 0 else first_time
+        t1 = part[-1]['time']
+        splits.append({
+            'from': name_a, 'to': name_b,
+            'km': round(sum(p['m'] for p in part) / 1000, 2),
+            'up': round(sum(p['rise'] for p in part if p['rise'] > 0)),
+            'down': round(-sum(p['rise'] for p in part if p['rise'] < 0)),
+            'min': round(sum(p['min'] for p in part), 1),
+            'actual': round((t1 - t0).total_seconds() / 60) if t0 and t1 else None,
+        })
+    est = sum(p['min'] for p in pieces)
+    moving = moving_minutes(pieces)
+    elapsed = (pieces[-1]['time'] - first_time).total_seconds() / 60 if first_time and pieces[-1]['time'] else 0
+    return {'splits': splits, 'est': round(est), 'moving': round(moving), 'elapsed': round(elapsed),
+            'factor': round(moving / est, 2) if moving > 30 and est else None}
+
+
 def gpx_summary(file, name='軌跡'):
     """讀 GPX 軌跡檔，算出總距離、總爬升、最高點，和畫地圖用的點"""
     gpx = gpxpy.parse(file)
@@ -510,6 +596,7 @@ def gpx_summary(file, name='軌跡'):
         'top': round(max(heights)) if heights else None,
         'waypoints': gpx_waypoints(gpx),
         'profile': elevation_profile(segments),
+        'plan': time_plan(gpx, segments),
         'segments': [[{'lat': p.latitude, 'lon': p.longitude} for p in segment]
                      for segment in segments],
     }
