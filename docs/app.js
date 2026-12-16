@@ -251,7 +251,8 @@ function parseGpx(xml, name) {
   if (doc.querySelector('parsererror') || !doc.getElementsByTagName('gpx').length) throw new Error('這不是 GPX 檔');
   const tags = (el, t) => [...el.getElementsByTagName(t)];
   const text = (el, t) => tags(el, t)[0]?.textContent.trim() || '';
-  const pt = el => ({ lat: +el.getAttribute('lat'), lon: +el.getAttribute('lon'), ele: text(el, 'ele') === '' ? null : +text(el, 'ele') });
+  const pt = el => ({ lat: +el.getAttribute('lat'), lon: +el.getAttribute('lon'), ele: text(el, 'ele') === '' ? null : +text(el, 'ele'),
+                     time: text(el, 'time') ? Date.parse(text(el, 'time')) || null : null });
   const ok = p => Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
   // 航跡（trkseg）；沒有航跡就用路線（rte）
   let segs = tags(doc, 'trkseg').map(s => tags(s, 'trkpt').map(pt).filter(ok)).filter(s => s.length);
@@ -278,7 +279,113 @@ function parseGpx(xml, name) {
   const thin = (list, most) => list.filter((_, i) => i % Math.max(1, Math.ceil(list.length / most)) === 0 || i === list.length - 1);
   return { name, km: +(dist / 1000).toFixed(1), up: Math.round(up), down: Math.round(down), top: top === null ? null : Math.round(top),
            lines: segs.map(s => thin(s, 1500).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)])),   // 存到手機前先瘦身
-           profile: thin(profile, 300).map(([k, e]) => [+k.toFixed(2), Math.round(e)]), waypoints };
+           profile: thin(profile, 300).map(([k, e]) => [+k.toFixed(2), Math.round(e)]), waypoints,
+           plan: timePlan(segs, waypoints) };
+}
+
+// ⏱️ 從 GPX 估時：Tobler 登山公式（和網站一樣）
+//   速度（公里/小時）＝ 6 × e^(−3.5 × |坡度 + 0.05|)：平地約 5，微下坡最快 6，越陡越慢
+function toblerMin(m, rise) {
+  if (m <= 0) return 0;
+  const slope = Math.max(-1, Math.min(1, rise / m));
+  return m / 1000 / (6 * Math.exp(-3.5 * Math.abs(slope + 0.05))) * 60;
+}
+function timePlan(segs, waypoints) {
+  // 切成約 50 公尺一小段（GPS 高度會抖，太短坡度不準）
+  const pieces = [];
+  for (const seg of segs) {
+    let start = seg[0], dist = 0;
+    seg.slice(1).forEach((b, i) => {
+      dist += meters(seg[i], b);
+      if (dist >= 50 || i === seg.length - 2) {
+        const rise = b.ele !== null && start.ele !== null ? b.ele - start.ele : 0;
+        pieces.push({ m: dist, rise, min: toblerMin(dist, rise), lat: b.lat, lon: b.lon, t0: start.time, t1: b.time });
+        start = b; dist = 0;
+      }
+    });
+  }
+  if (!pieces.length) return null;
+  // 航點對到航跡上最近的一小段（300 公尺內才算在路上）；沒有航點就每 1 公里一段
+  let marks = new Map();
+  waypoints.forEach(w => {
+    let best = 0, bestM = Infinity;
+    pieces.forEach((p, i) => { const d = meters(w, p); if (d < bestM) { bestM = d; best = i; } });
+    if (bestM <= 300 && !marks.has(best)) marks.set(best, `${w.kind} ${w.label.slice(0, 20)}`);
+  });
+  if (!marks.size) {
+    const total = pieces.reduce((a, p) => a + p.m, 0) / 1000;
+    let km = 0, k = 1;
+    pieces.forEach((p, i) => { km += p.m / 1000; if (km >= k && total - km > 0.3) { marks.set(i, `${k} 公里`); k++; } });
+  }
+  const stops = [[-1, '🚩 起點'], ...[...marks].filter(([i]) => i < pieces.length - 1).sort((a, b) => a[0] - b[0]), [pieces.length - 1, '🏁 終點']];
+  const splits = [];
+  for (let s = 0; s < stops.length - 1; s++) {
+    const [a, from] = stops[s], [b, to] = stops[s + 1];
+    const part = pieces.slice(a + 1, b + 1);
+    if (!part.length) continue;
+    const t0 = a >= 0 ? pieces[a].t1 : pieces[0].t0, t1 = part[part.length - 1].t1;
+    const sum = f => part.reduce((x, p) => x + f(p), 0);
+    splits.push({ from, to, km: +(sum(p => p.m) / 1000).toFixed(2), up: Math.round(sum(p => Math.max(0, p.rise))),
+                  down: Math.round(sum(p => Math.max(0, -p.rise))), min: +sum(p => p.min).toFixed(1),
+                  actual: t0 && t1 ? Math.round((t1 - t0) / 60000) : null });
+  }
+  // 有記錄時間：真的在走的時間（停超過 10 分鐘、速度 < 0.5 km/h 的不算）→ 你的腳程係數
+  const est = pieces.reduce((a, p) => a + p.min, 0);
+  let moving = 0;
+  pieces.forEach(p => {
+    if (!p.t0 || !p.t1) return;
+    const gap = (p.t1 - p.t0) / 60000;
+    if (gap > 0 && (gap <= 10 || p.m / 1000 / (gap / 60) >= 0.5)) moving += Math.min(gap, 10 + p.min);
+  });
+  const first = pieces[0].t0, last = pieces[pieces.length - 1].t1;
+  return { splits, est: Math.round(est), moving: Math.round(moving), elapsed: first && last ? Math.round((last - first) / 60000) : 0,
+           factor: moving > 30 && est ? +(moving / est).toFixed(2) : null };
+}
+const hhmm = m => `${Math.floor(Math.round(m) / 60)}:${String(Math.round(m) % 60).padStart(2, '0')}`;
+const PACES = { '快 ×0.8': 0.8, '一般 ×1': 1, '慢 ×1.25': 1.25, '重裝 ×1.5': 1.5 };
+
+function drawPlan(box, plan, name) {
+  if (!plan) return show(box, h('p', { class: 'hint' }, '這個檔案沒有航跡，沒辦法估時。'));
+  const mine = +localStorage.getItem('my-pace') || null;
+  const paces = { ...PACES, ...(mine ? { [`我的 ×${mine}`]: mine } : {}) };
+  const pick = h('select', {}, Object.keys(paces).map(k => h('option', { value: k }, k)));
+  pick.value = mine ? `我的 ×${mine}` : '一般 ×1';
+  const rough = h('input', { type: 'checkbox' }); rough.checked = true;
+  const rest = h('input', { type: 'number', min: 0, max: 30, step: 5, value: 10, class: 'num' });
+  const out = h('div', {});
+  const hasActual = plan.splits.some(r => r.actual !== null);
+  const columns = ['段落', '距離 km', '爬升', '下降', '估時', '累計(含休息)', ...(hasActual ? ['實際(含休息)'] : [])];
+  const redraw = () => {
+    const factor = paces[pick.value] * (rough.checked ? 1.3 : 1), r = (+rest.value || 0) / 60;
+    let total = 0;
+    const rows = plan.splits.map(s => {
+      const walk = s.min * factor; total += walk * (1 + r);
+      return { '段落': `${s.from} → ${s.to}`, '距離 km': s.km, '爬升': s.up, '下降': s.down, '估時': hhmm(walk),
+               '累計(含休息)': hhmm(total), '實際(含休息)': s.actual === null ? '—' : hhmm(s.actual) };
+    });
+    show(out,
+      h('p', {}, '純走路 ', h('b', {}, hhmm(plan.est * factor)), '　加休息 ', h('b', {}, hhmm(plan.est * factor * (1 + r))), `（×${factor.toFixed(2)}）`),
+      h('div', { class: 'table-wrap' }, h('table', {},
+        h('tr', {}, columns.map(c => h('th', {}, c))),
+        rows.map(row => h('tr', {}, columns.map(c => h('td', {}, String(row[c]))))))),
+      h('button', { onclick: () => downloadCsv(columns, rows, `${name}_估時.csv`) }, '📥 下載估時表（Excel 開得了）'));
+  };
+  [pick, rough, rest].forEach(el => el.addEventListener('change', redraw));
+  rest.addEventListener('input', redraw);
+  const saveMine = plan.factor ? h('button', { class: 'primary' }, `👣 記住我的腳程 ×${plan.factor}`) : null;
+  if (saveMine) saveMine.onclick = () => { localStorage.setItem('my-pace', plan.factor); note('記住了，下一條路可以選「我的腳程」'); drawPlan(box, plan, name); };
+  show(box,
+    h('div', { class: 'plan-opts' },
+      h('label', {}, '腳程 ', pick),
+      h('label', {}, rough, ' 非傳統路線 ×1.3'),
+      h('label', {}, '每小時休息 ', rest, ' 分')),
+    out,
+    h('p', { class: 'hint' }, 'Tobler 登山公式：照每 50 公尺的坡度算，越陡越慢。估時是純走路，累計有加休息。有航點照航點分段，沒有就每 1 公里一段。'),
+    plan.factor ? h('div', { class: 'card' },
+      h('p', {}, `這個 GPX 有記錄時間：實際走路 ${hhmm(plan.moving)}（含休息 ${hhmm(plan.elapsed)}），公式估 ${hhmm(plan.est)}。`),
+      h('p', {}, h('b', {}, `你的腳程係數約 ×${plan.factor}`), plan.factor > 1 ? '（比公式慢）' : '（比公式快）'),
+      saveMine) : null);
+  redraw();
 }
 
 // 高度剖面：自己畫一張小圖（SVG），不用外掛
@@ -317,7 +424,7 @@ function drawGpx(item, saved) {
     try { store.put(item); saveBtn.textContent = '✓ 已存在手機'; }
     catch { note('手機空間不夠存這條航跡'); }
   };
-  const mapArea = h('div', {});
+  const mapArea = h('div', {}), planArea = h('div', {});
   const water = d.waypoints.filter(w => w.kind === '💧'), camps = d.waypoints.filter(w => w.kind === '⛺');
   show($('read-result'),
     h('div', { class: 'card' }, h('div', { class: 'title' }, item.title)),
@@ -328,10 +435,13 @@ function drawGpx(item, saved) {
       h('div', {}, h('b', {}, d.top ?? '—'), h('span', {}, '最高 m'))),
     saveBtn,
     h('h2', {}, '⛰️ 高度剖面'), profileSvg(d.profile),
+    h('h2', {}, '⏱️ 估時'), planArea,
     h('h2', {}, '🗺️ 航跡和航點'), mapArea,
     water.length || camps.length ? h('div', {}, h('h2', {}, '💧 水源、⛺ 營地航點'),
       [...water, ...camps].map(w => h('div', { class: 'line' }, h('small', {}, `${w.kind} ${w.ele ? w.ele + 'm　' : ''}${w.lat.toFixed(5)}, ${w.lon.toFixed(5)}`), w.label))) : null);
   drawMap(mapArea, d.waypoints, d.lines, false);
+  if (d.plan !== undefined) drawPlan(planArea, d.plan, d.name);
+  else show(planArea, h('p', { class: 'hint' }, '這是舊版存的，重新匯入 GPX 就有估時。'));
 }
 
 // ============================================================

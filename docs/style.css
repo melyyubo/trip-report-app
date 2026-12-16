@@ -84,3 +84,10 @@ tr.seg td { color: var(--muted); background: var(--card); }
 .counts.four { grid-template-columns: repeat(4, 1fr); }
 .profile { width: 100%; height: auto; background: #fff; border-radius: 12px; border: 1px solid var(--line); }
 .profile text { fill: var(--muted); }
+
+/* GPX 估時的選項 */
+.plan-opts { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 6px 0 10px; }
+.plan-opts select, .plan-opts .num { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); font: inherit; }
+.plan-opts .num { width: 4em; }
+.plan-opts label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.plan-opts input[type=checkbox] { width: auto; margin: 0; }
