@@ -397,8 +397,8 @@ function profileSvg(profile) {
   const ns = 'http://www.w3.org/2000/svg';
   const el = (tag, attrs, txt) => { const e = document.createElementNS(ns, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); if (txt) e.textContent = txt; return e; };
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'profile' });
-  svg.append(el('polygon', { points: `${pad},${H - 20} ${xy} ${W - 8},${H - 20}`, fill: '#DCE6E1' }),
-             el('polyline', { points: xy, fill: 'none', stroke: '#1F3A34', 'stroke-width': 2 }),
+  svg.append(el('polygon', { points: `${pad},${H - 20} ${xy} ${W - 8},${H - 20}`, fill: '#E5E6D6' }),
+             el('polyline', { points: xy, fill: 'none', stroke: '#4E5D2E', 'stroke-width': 2 }),
              el('text', { x: 2, y: 22, 'font-size': 12 }, `${hi}m`), el('text', { x: 2, y: H - 22, 'font-size': 12 }, `${lo}m`),
              el('text', { x: pad, y: H - 4, 'font-size': 12 }, '0'), el('text', { x: W - 60, y: H - 4, 'font-size': 12 }, `${km.toFixed(1)} km`));
   return svg;
