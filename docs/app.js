@@ -344,7 +344,7 @@ function timePlan(segs, waypoints) {
 const hhmm = m => `${Math.floor(Math.round(m) / 60)}:${String(Math.round(m) % 60).padStart(2, '0')}`;
 const PACES = { '快 ×0.8': 0.8, '一般 ×1': 1, '慢 ×1.25': 1.25, '重裝 ×1.5': 1.5 };
 
-function drawPlan(box, plan, name) {
+function drawPlan(box, plan, name, onTotal = () => {}) {
   if (!plan) return show(box, h('p', { class: 'hint' }, '這個檔案沒有航跡，沒辦法估時。'));
   const mine = +localStorage.getItem('my-pace') || null;
   const paces = { ...PACES, ...(mine ? { [`我的 ×${mine}`]: mine } : {}) };
@@ -358,6 +358,7 @@ function drawPlan(box, plan, name) {
   const redraw = () => {
     const factor = paces[pick.value] * (rough.checked ? 1.3 : 1), r = (+rest.value || 0) / 60;
     let total = 0;
+    onTotal(plan.est * factor * (1 + r));
     const rows = plan.splits.map(s => {
       const walk = s.min * factor; total += walk * (1 + r);
       return { '段落': `${s.from} → ${s.to}`, '距離 km': s.km, '爬升': s.up, '下降': s.down, '估時': hhmm(walk),
@@ -373,7 +374,7 @@ function drawPlan(box, plan, name) {
   [pick, rough, rest].forEach(el => el.addEventListener('change', redraw));
   rest.addEventListener('input', redraw);
   const saveMine = plan.factor ? h('button', { class: 'primary' }, `👣 記住我的腳程 ×${plan.factor}`) : null;
-  if (saveMine) saveMine.onclick = () => { localStorage.setItem('my-pace', plan.factor); note('記住了，下一條路可以選「我的腳程」'); drawPlan(box, plan, name); };
+  if (saveMine) saveMine.onclick = () => { localStorage.setItem('my-pace', plan.factor); note('記住了，下一條路可以選「我的腳程」'); drawPlan(box, plan, name, onTotal); };
   show(box,
     h('div', { class: 'plan-opts' },
       h('label', {}, '腳程 ', pick),
@@ -417,31 +418,54 @@ $('gpx-file').onchange = async e => {
   e.target.value = '';
 };
 
+// 分頁（地圖｜剖面｜估時｜航點）：一次只看一種，不用一直往下滑（設計/改版設計書.md 問題 3）
+// 每個分頁第一次打開時才畫（地圖在看不到的地方畫，大小會算錯）
+function tabbed(panes) {
+  const bar = h('div', { class: 'seg-tabs', role: 'tablist' });
+  const body = h('div', {});
+  const drawn = new Set();
+  const open = i => {
+    [...bar.children].forEach((b, j) => { b.classList.toggle('on', i === j); b.setAttribute('aria-selected', i === j); });
+    const [, make] = panes[i];
+    if (!drawn.has(i)) { drawn.add(i); panes[i].box = h('div', { role: 'tabpanel' }); body.append(panes[i].box); make(panes[i].box); }
+    panes.forEach((p, j) => { if (p.box) p.box.hidden = i !== j; });
+  };
+  panes.forEach(([label], i) => bar.append(h('button', { role: 'tab', onclick: () => open(i) }, label)));
+  return { el: h('div', {}, bar, body), open };
+}
+
 function drawGpx(item, saved) {
   const d = item.data;
-  const saveBtn = h('button', { class: 'primary wide' }, saved ? '✓ 已存在手機' : '💾 存到手機（離線可看）');
+  const saveBtn = h('button', { class: 'primary wide' }, saved ? '✓ 已存在手機' : '存到手機（離線可看）');
   saveBtn.onclick = () => {
     try { store.put(item); saveBtn.textContent = '✓ 已存在手機'; }
     catch { note('手機空間不夠存這條航跡'); }
   };
-  const mapArea = h('div', {}), planArea = h('div', {});
-  const water = d.waypoints.filter(w => w.kind === '💧'), camps = d.waypoints.filter(w => w.kind === '⛺');
+  const estB = h('b', {}, '—');
+  const tabs = tabbed([
+    ['地圖', box => { drawMap(box, d.waypoints, d.lines, false); box.querySelector('details')?.remove(); }],   // 航點清單在「航點」分頁，這裡不重複
+    ['高度剖面', box => show(box, profileSvg(d.profile))],
+    ['估時', box => d.plan !== undefined ? drawPlan(box, d.plan, d.name, m => { estB.textContent = hhmm(m); })
+                                        : show(box, h('p', { class: 'hint' }, '這是舊版存的，重新匯入 GPX 就有估時。'))],
+    [`航點（${d.waypoints.length}）`, box => show(box, d.waypoints.length
+      ? d.waypoints.map(w => h('div', { class: 'line' }, h('small', {}, `${w.kind} ${w.ele ? w.ele + 'm　' : ''}${w.lat.toFixed(5)}, ${w.lon.toFixed(5)}`), w.label))
+      : h('p', { class: 'hint' }, '這個檔案沒有航點。有些 App 匯出時要另外勾「包含航點」。'))],
+  ]);
   show($('read-result'),
-    h('div', { class: 'card' }, h('div', { class: 'title' }, item.title)),
+    h('h2', { class: 'gpx-title' }, item.title.replace(/^🧭\s*/, '')),
     h('div', { class: 'counts four' },
       h('div', {}, h('b', {}, d.km), h('span', {}, '公里')),
       h('div', {}, h('b', {}, d.up), h('span', {}, '爬升 m')),
-      h('div', {}, h('b', {}, d.down), h('span', {}, '下降 m')),
-      h('div', {}, h('b', {}, d.top ?? '—'), h('span', {}, '最高 m'))),
-    saveBtn,
-    h('h2', {}, '⛰️ 高度剖面'), profileSvg(d.profile),
-    h('h2', {}, '⏱️ 估時'), planArea,
-    h('h2', {}, '🗺️ 航跡和航點'), mapArea,
-    water.length || camps.length ? h('div', {}, h('h2', {}, '💧 水源、⛺ 營地航點'),
-      [...water, ...camps].map(w => h('div', { class: 'line' }, h('small', {}, `${w.kind} ${w.ele ? w.ele + 'm　' : ''}${w.lat.toFixed(5)}, ${w.lon.toFixed(5)}`), w.label))) : null);
-  drawMap(mapArea, d.waypoints, d.lines, false);
-  if (d.plan !== undefined) drawPlan(planArea, d.plan, d.name);
-  else show(planArea, h('p', { class: 'hint' }, '這是舊版存的，重新匯入 GPX 就有估時。'));
+      h('div', {}, h('b', {}, d.top ?? '—'), h('span', {}, '最高 m')),
+      h('div', {}, estB, h('span', {}, '估時'))),
+    tabs.el,
+    saveBtn);
+  // 摘要的估時要先算一次（估時分頁還沒打開也要有數字）：用預設腳程
+  if (d.plan) {
+    const mine = +localStorage.getItem('my-pace') || 1;
+    estB.textContent = hhmm(d.plan.est * mine * 1.3 * (1 + 10 / 60));
+  }
+  tabs.open(0);
 }
 
 // ============================================================

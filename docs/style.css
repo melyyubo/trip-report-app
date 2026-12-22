@@ -104,3 +104,10 @@ tr.seg td { color: var(--muted); background: var(--bg); }
 .plan-opts .num { width: 4em; }
 .plan-opts label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .plan-opts input[type=checkbox] { width: auto; margin: 0; }
+
+/* GPX 結果的分頁（地圖｜剖面｜估時｜航點） */
+.gpx-title { font-size: 22px; line-height: 30px; margin: 4px 0 8px; }
+.seg-tabs { display: flex; gap: 4px; background: var(--tag-bg); border-radius: 10px; padding: 4px; margin: 12px 0 8px; overflow-x: auto; }
+.seg-tabs button { flex: 1; border: 0; background: none; color: var(--muted); border-radius: 8px; min-height: 44px; padding: 8px 10px; white-space: nowrap; }
+.seg-tabs button:hover { background: rgba(255,255,255,.6); }
+.seg-tabs button.on { background: var(--surface); color: var(--text); box-shadow: inset 0 -3px 0 var(--primary); }
